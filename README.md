@@ -1,4 +1,21 @@
-# SCRAPE: website archiver template
+# SCRAPE test captures
+
+Captures made on 25 September 2026 while building and testing the [SCRAPE](https://github.com/ksouth/SCRAPE) website archiver, moved here so the template stays clean. They are kept because the data may be useful:
+
+| Capture | What it is |
+|---|---|
+| `ndis-gov-au` | ndis.gov.au, first 500 pages: 483 pages and 40 documents, including the provider-finder's list of registered providers |
+| `ndis-gov-au-about-us-publications-quarterly-reports` | Two small captures starting at the NDIS quarterly reports page |
+| `ndis-gov-au-media-4907-download` | One NDIS document (Monthly Summary, July 2022), captured twice |
+| `ndiaaccountability-org-library-documents` | NDIA Accountability documents library, first 15 pages |
+| `resume-test`, `resume-test-2`, `chain-test` | ndis.gov.au in short timed parts, used to test continuing large captures across runs. Each part holds different pages. `resume-test-2` and `chain-test` were deliberately stopped before finishing. |
+
+- **Captures:** under [Releases](https://github.com/ksouth/scrape-test-captures/releases). Each release keeps its original tag, title and description; a hidden line records when it was first published in ksouth/SCRAPE.
+- **Dashboard:** [DASHBOARD.md](DASHBOARD.md), or the web page at https://ksouth.github.io/scrape-test-captures/ once GitHub Pages is turned on. These captures are listed as one-off captures because none of the sites are in `sites.yaml`.
+
+Website content belongs to its owners. These captures are for archival reference.
+
+## About the archiver
 
 Archive whole websites for the record: every page as it looked, and every document they link to. List the sites in `sites.yaml`, commit, and GitHub Actions does the rest. Each capture is published as a GitHub release, and a dashboard shows what has been captured, with a page list for every capture.
 
@@ -27,8 +44,6 @@ This README covers setting up and using the archiver. The [guide](guide/README.m
 
 4. Commit. The **Archive sites** workflow starts within a minute. When it finishes, the capture is under **Releases**.
 5. Optional: to see the web dashboard and page lists, turn on **Settings → Pages → Deploy from a branch → main, /docs**. They appear at `https://<your-username>.github.io/<repository>/`.
-
-Your copy can delete the `archive/` folder; it only holds this template's earlier prototype.
 
 To capture something once without editing `sites.yaml`, go to **Actions → Archive sites → Run workflow** and paste a URL. The same form can re-capture a listed site on demand, and can set a page limit for a quick test.
 
@@ -153,7 +168,3 @@ python -m unittest discover -s tests
 ```
 
 Capturing locally also needs Docker and the `gh` command-line tool; see [runs.md](guide/runs.md#running-on-your-own-computer).
-
-## Earlier work
-
-`archive/` holds an earlier search-engine prototype and why it was set aside. See `archive/README.md`.
