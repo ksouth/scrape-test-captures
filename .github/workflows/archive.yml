@@ -1,0 +1,150 @@
+name: Archive sites
+
+on:
+  # Capture new sites as soon as sites.yaml changes.
+  push:
+    branches: [main]
+    paths: [sites.yaml]
+  # Daily check for weekly/monthly sites that are due, and captures that need another part.
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      site:
+        description: "Capture this site from sites.yaml now (its name or URL), even if it isn't due"
+        required: false
+      url:
+        description: "Or capture any URL once now, with the default settings"
+        required: false
+      page_limit:
+        description: "Optional page limit for this run (0 = no limit)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: write
+  actions: write  # to start the next run when a capture needs another part
+  pages: read     # to warn when the dashboard web page is on but GitHub Pages is off
+
+# One run at a time, so two runs never continue the same partial capture.
+concurrency:
+  group: archive
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r archiver/requirements.txt
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_SITE: ${{ inputs.site }}
+          INPUT_URL: ${{ inputs.url }}
+          INPUT_PAGE_LIMIT: ${{ inputs.page_limit }}
+        run: |
+          gh release list --limit 1000 --json tagName,createdAt,isPrerelease > releases.json
+          python -m archiver.plan --releases releases.json >> "$GITHUB_OUTPUT"
+
+  archive:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    name: ${{ matrix.slug }} (part ${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r archiver/requirements.txt
+      - name: Free disk space for large captures
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Capture and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ toJSON(matrix) }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: python -m archiver.run
+
+  # A large site stops at the time or size limit and is published as an incomplete part.
+  # Start the next part straight away rather than waiting for the daily run. Only when every
+  # capture in this run succeeded, so a site that keeps failing can't restart forever.
+  continue:
+    needs: [plan, archive]
+    if: needs.archive.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r archiver/requirements.txt
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 1000 --json tagName,createdAt,isPrerelease > releases.json
+          python -m archiver.plan --releases releases.json --resume-only >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run archive.yml --ref "${{ github.ref_name }}"
+
+  # Rebuild DASHBOARD.md and docs/index.html (see "dashboard:" in sites.yaml).
+  dashboard:
+    needs: [plan, archive]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r archiver/requirements.txt
+      - name: Build and commit the dashboard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/${{ github.repository }}/releases" --jq '.[]' > "$RUNNER_TEMP/releases.jsonl"
+          # Capture jobs from this run and recent failed runs, so the dashboard can show failures.
+          failed_runs=$(gh run list --workflow archive.yml --status failure --limit 20 --json databaseId --jq '.[].databaseId')
+          for id in ${{ github.run_id }} $failed_runs; do
+            gh api "repos/${{ github.repository }}/actions/runs/$id/jobs" \
+              --jq '.jobs[] | {name, conclusion, completed_at, html_url}' || true
+          done > "$RUNNER_TEMP/jobs.jsonl"
+          # Each capture's page-list data (capture-index.json), for its page list.
+          mkdir -p "$RUNNER_TEMP/indexes"
+          jq -r 'select(any(.assets[]; .name == "capture-index.json")) | .tag_name' "$RUNNER_TEMP/releases.jsonl" |
+            while read -r tag; do
+              gh release download "$tag" -p capture-index.json --clobber \
+                -O "$RUNNER_TEMP/indexes/$(echo "$tag" | tr '/' '_').json" || true
+            done
+          python -m archiver.dashboard --releases "$RUNNER_TEMP/releases.jsonl" --jobs "$RUNNER_TEMP/jobs.jsonl" \
+            --indexes "$RUNNER_TEMP/indexes" \
+            --repo-url "${{ github.server_url }}/${{ github.repository }}" | tee "$RUNNER_TEMP/dashboard.log"
+          if grep -q '^web_page=true' "$RUNNER_TEMP/dashboard.log" && ! gh api "repos/${{ github.repository }}/pages" > /dev/null 2>&1; then
+            echo "::notice::docs/index.html was updated, but GitHub Pages is off. To publish it: Settings -> Pages -> Deploy from a branch -> main, /docs."
+          fi
+          git add -A -- DASHBOARD.md docs 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Update dashboard"
+            git pull --rebase -q origin "${{ github.ref_name }}"
+            git push
+          fi
